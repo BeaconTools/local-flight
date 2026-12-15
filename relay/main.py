@@ -43,6 +43,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from localflight.core.notices import attach_notices, make_notice, sanitize_client_payload
 from localflight.core.redaction import redact_sensitive as _redact_sensitive
 from localflight.version import app_version as runtime_app_version, user_agent as runtime_user_agent
+from relay import stoplet_support
 from relay.access import (
     AccessConfigurationError,
     AccessRateLimited,
@@ -300,11 +301,14 @@ class _SiteBugReportBodyLimitMiddleware:
         if (
             scope.get("type") != "http"
             or str(scope.get("method") or "").upper() != "POST"
-            or scope.get("path") != _SITE_BUG_REPORT_PATH
+            or scope.get("path") not in {_SITE_BUG_REPORT_PATH, stoplet_support.PATH}
         ):
             await self.app(scope, receive, send)
             return
 
+        stoplet = scope["path"] == stoplet_support.PATH
+        limit = 2048 if stoplet else self.max_request_bytes
+        too_large = "Report is too large." if stoplet else "Bug report request exceeds the 512 KiB limit."
         try:
             declared_length = self._content_length(scope)
         except ValueError:
@@ -317,13 +321,13 @@ class _SiteBugReportBodyLimitMiddleware:
             )
             return
 
-        if declared_length is not None and declared_length > self.max_request_bytes:
+        if declared_length is not None and declared_length > limit:
             await self._reject(
                 scope,
                 receive,
                 send,
                 status_code=413,
-                detail="Bug report request exceeds the 512 KiB limit.",
+                detail=too_large,
             )
             return
 
@@ -336,13 +340,13 @@ class _SiteBugReportBodyLimitMiddleware:
             if message_type != "http.request":
                 continue
             chunk = message.get("body", b"")
-            if len(body) + len(chunk) > self.max_request_bytes:
+            if len(body) + len(chunk) > limit:
                 await self._reject(
                     scope,
                     receive,
                     send,
                     status_code=413,
-                    detail="Bug report request exceeds the 512 KiB limit.",
+                    detail=too_large,
                 )
                 return
             body.extend(chunk)
@@ -3588,6 +3592,8 @@ def _send_contact_email(body: SiteContactIn, *, network_tag: str) -> None:
     host = _contact_env("RELAY_CONTACT_SMTP_HOST", "SMTP_HOST")
     sender = _contact_env("RELAY_CONTACT_FROM", "MAIL_FROM")
     recipient = _contact_recipient(body.category)
+    if body.product == "stoplet" and body.category != "privacy":
+        recipient = _contact_env("RELAY_CONTACT_TO_STOPLET")
     if not host or not sender or not recipient:
         raise HTTPException(status_code=503, detail="Contact mailbox is not configured on the relay")
 
@@ -3651,6 +3657,8 @@ def _send_contact_email(body: SiteContactIn, *, network_tag: str) -> None:
         # successful form result so a retry is deduplicated instead of resent.
         if accepted:
             return
+        if body.product == "stoplet":
+            raise HTTPException(502, "We couldn’t send your message. Please try again.") from None
         safe_error = _collapse(_redact_sensitive(str(exc)), limit=180)
         print(f"Contact SMTP delivery failed: {exc.__class__.__name__}: {safe_error}")
         raise HTTPException(status_code=502, detail="Contact mailbox could not send the message") from exc
@@ -10884,6 +10892,9 @@ async def _structured_access_http_exception(request: Request, exc: HTTPException
 
 @app.exception_handler(RequestValidationError)
 async def _private_access_validation_error(request: Request, exc: RequestValidationError) -> Response:
+    if request.url.path == stoplet_support.PATH:
+        return JSONResponse({"detail": "Check the report choices and public place name."}, status_code=422,
+                            headers={"Cache-Control": "no-store"})
     if request.url.path.startswith(("/admin/api/operator", "/v1/access/", "/admin/api/access")):
         return JSONResponse({"detail":{"code":"invalid_request","message":"Check the required fields and try again."}},status_code=422,headers={"Cache-Control":"no-store"})
     return await request_validation_exception_handler(request, exc)
@@ -10918,7 +10929,7 @@ async def _surface_gate(request: Request, call_next):
                 status_code=403,
             )
     response = await call_next(request)
-    if path.startswith("/v1/access/") or is_admin_path:
+    if path.startswith("/v1/access/") or is_admin_path or path == stoplet_support.PATH:
         # Purchase results, holder sessions, activation grants, device
         # credentials, and operator state must never be retained by browsers or
         # intermediary caches. Applying this to the catalog also prevents a
@@ -13438,6 +13449,7 @@ def access_status(request: Request, install_id: str = Query("")) -> Dict[str, An
 
 
 class SiteContactIn(BaseModel):
+    product: str = Field("local-flight", pattern="^(stoplet|local-flight)$")
     category: str = Field("general", max_length=32)
     name: str = Field("", max_length=120)
     reply_email: str = Field("", max_length=240)
@@ -15856,6 +15868,13 @@ def relay_reports(body: ReportIn, request: Request) -> Dict[str, Any]:
         conn.close()
 
 
+@app.post(stoplet_support.PATH)
+def stoplet_bug_report(body: stoplet_support.Report, request: Request) -> Dict[str, bool]:
+    _require_site_origin(request)
+    stoplet_support.submit(body, key=_env("STOPLET_LINEAR_API_KEY"), team=_env("STOPLET_LINEAR_TEAM_ID"))
+    return {"ok": True}
+
+
 @app.post("/v1/site/contact")
 def relay_site_contact(body: SiteContactIn, request: Request) -> Dict[str, Any]:
     _require_site_origin(request)
@@ -15870,6 +15889,14 @@ def relay_site_contact(body: SiteContactIn, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=422, detail="reply_email is not valid")
 
     clean_body = body.model_copy(update={"category": category})
+    if body.product == "stoplet":
+        if category == "relay":
+            raise HTTPException(422, "Choose a Stoplet topic.")
+        stoplet_support.contacts.deliver(
+            clean_body.model_dump_json(),
+            lambda: _send_contact_email(clean_body, network_tag=""),
+        )
+        return {"ok": True, "message": "Message sent. Thank you."}
     network_tag = _network_tag(_client_ip(request))
     dedupe_key = _site_form_dedupe_key(
         service="site_contact",
@@ -15916,6 +15943,8 @@ def relay_site_bug_report(
     logs: Optional[list[UploadFile]] = File(None),
 ) -> Dict[str, Any]:
     _require_site_origin(request)
+    if product.strip().lower() != "local-flight" or website_context.strip().startswith("/stoplet/"):
+        raise HTTPException(422, "Please refresh the support page to use the current report form.")
     if company.strip():
         raise HTTPException(status_code=400, detail="Support form was not accepted")
     title = _admin_text(title).strip()
