@@ -184,4 +184,4 @@ def contact_email(*, category: str, subject: str, name: str, reply_email: str, c
                                     "Name: " + (name or "Not provided"), "Reply email: " + (reply_email or "Not provided"),
                                     "Page/context: " + (context or "Not provided"), "Message:\n" + message,
                                     "Reply directly to this email to contact the sender." if reply_email else "No reply email was provided.",
-                                    "Routing reference: " + network_tag])
+                                    *(["Routing reference: " + network_tag] if network_tag else [])])
