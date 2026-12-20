@@ -1,0 +1,82 @@
+{
+  "features": [
+    {
+      "id": "map",
+      "label": "Map",
+      "problems": {
+        "blank": "Map stays blank",
+        "missing": "Stops are missing",
+        "frozen": "Map stops responding"
+      }
+    },
+    {
+      "id": "search",
+      "label": "Search",
+      "problems": {
+        "load": "Results fail to load",
+        "missing": "Place is missing",
+        "open": "Result won’t open"
+      }
+    },
+    {
+      "id": "departures",
+      "label": "Departures",
+      "problems": {
+        "load": "Board fails to load",
+        "missing": "Departures are missing",
+        "incorrect": "Times or platforms are wrong",
+        "stale": "Board stops updating"
+      }
+    },
+    {
+      "id": "routes",
+      "label": "Routes",
+      "problems": {
+        "load": "Route fails to load",
+        "incorrect": "Stops are in the wrong order",
+        "missing": "Stops are missing"
+      }
+    },
+    {
+      "id": "providers",
+      "label": "Provider links",
+      "problems": {
+        "open": "Link won’t open",
+        "incorrect": "Wrong provider opens"
+      }
+    },
+    {
+      "id": "settings",
+      "label": "Settings",
+      "problems": {
+        "open": "Settings won’t open",
+        "save": "Changes aren’t saved"
+      }
+    },
+    {
+      "id": "stability",
+      "label": "App stability",
+      "problems": {
+        "launch": "App won’t start",
+        "freeze": "App stops responding",
+        "crash": "App closes unexpectedly"
+      }
+    },
+    {
+      "id": "website",
+      "label": "Website",
+      "problems": {
+        "load": "Page fails to load",
+        "link": "Link won’t open",
+        "form": "Form won’t send"
+      }
+    }
+  ],
+  "punctuation": " .,'’‘ʼʻ-‐‑–—()/&·・、。",
+  "forbidden": [
+    "[.][a-z]{2,}(?:$|[^a-z])|(?:https?|ftp|www|mailto|tel)[.:/]",
+    "(?:^|[^a-z])(?:password|passcode|passwd|secret|token|bearer|authorization|api[ -]?key|access[ -]?key|lin[ -]?api|sk[ -](?:live|test))(?:$|[^a-z])",
+    "[0-9][.,][0-9]+ *[, /-]+ *[+-]?[0-9]|(?:^|[ (])[+-]?[0-9]{1,3} *, *[+-]?[0-9]{1,3}(?:[., )]|$)|[0-9] *[ns] *[, /-]* *[0-9]+ *[ew]",
+    "[a-z0-9]{28,}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-"
+  ]
+}

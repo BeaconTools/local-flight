@@ -9,6 +9,8 @@ COPY relay/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY relay/main.py ./main.py
+COPY relay/stoplet_support.py ./relay/stoplet_support.py
+COPY relay/stoplet-report.json ./relay/stoplet-report.json
 COPY relay/ground_cache.py ./relay/ground_cache.py
 COPY relay/schedule_service.py ./relay/schedule_service.py
 COPY relay/schedule_transport.py ./relay/schedule_transport.py
