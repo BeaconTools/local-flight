@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from datetime import date
+from typing import Literal
 import hashlib
 import json
 from pathlib import Path
@@ -21,11 +23,38 @@ _FEATURES = {item["id"]: item for item in _CONTRACT["features"]}
 _FORBIDDEN = [re.compile(pattern, re.IGNORECASE) for pattern in _CONTRACT["forbidden"]]
 
 
+_ERRORS = {
+    ("map", "blank"): "MAP_REFRESH_FAILED",
+    ("search", "load"): "SEARCH_LOAD_FAILED",
+    ("departures", "load"): "BOARD_LOAD_FAILED",
+    ("departures", "stale"): "BOARD_UPDATE_FAILED",
+    ("routes", "load"): "ROUTE_LOAD_FAILED",
+}
+
+
 class Versions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     app_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?$")
     build: str = Field(pattern=r"^[0-9]{1,6}$")
     ios_version: str = Field(pattern=r"^[0-9]{1,2}(?:\.[0-9]{1,2}){0,2}$")
+    device_family: Literal["iPhone", "iPad"] | None = None
+    device_model: str | None = Field(None, pattern=r"^(iPhone|iPad)[0-9]{1,2},[0-9]{1,2}$")
+    catalogue_date: str | None = Field(None, pattern=r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
+    error_code: str | None = None
+    crash_category: Literal[
+        "Bad access", "Abnormal termination", "Illegal instruction", "Watchdog", "Task timeout", "File lock"
+    ] | None = None
+    network_failure: Literal["timeout", "offline", "disconnected", "dns", "connection", "tls"] | None = None
+
+    @model_validator(mode="after")
+    def validate_context(self) -> Versions:
+        if self.device_model and (not self.device_family or not self.device_model.startswith(self.device_family)):
+            raise ValueError("Device model requires its matching family.")
+        if self.catalogue_date:
+            date.fromisoformat(self.catalogue_date)
+        if self.network_failure and not self.error_code:
+            raise ValueError("Network category requires an operational error.")
+        return self
 
 
 class Report(BaseModel):
@@ -60,6 +89,17 @@ class Report(BaseModel):
             raise ValueError("Choose an affected feature and problem.")
         if self.feature == "website" and self.details is not None:
             raise ValueError("Website reports have no app details.")
+        if self.details:
+            if self.details.crash_category and (
+                (self.feature, self.problem) != ("stability", "crash")
+                or int(self.details.ios_version.split(".")[0]) < 27
+            ):
+                raise ValueError("Unexpected crash category.")
+            code = self.details.error_code
+            if code is not None and code != _ERRORS.get((self.feature, self.problem)):
+                raise ValueError("Error does not match this problem.")
+            if self.details.catalogue_date and self.feature not in {"map", "departures", "routes"}:
+                raise ValueError("Unexpected catalogue information.")
         return self
 
     def issue(self) -> tuple[str, str]:
@@ -74,6 +114,16 @@ class Report(BaseModel):
                 f"**App version** · {version.app_version} ({version.build})",
                 f"**iOS version** · {version.ios_version}",
             ])
+            for label, value in (
+                ("Device family", version.device_family),
+                ("Model code", version.device_model),
+                ("Transport catalogue", version.catalogue_date),
+                ("Recent error", version.error_code),
+                ("Crash category", version.crash_category),
+                ("Network failure", version.network_failure),
+            ):
+                if value:
+                    lines.append(f"**{label}** · {value}")
         return f"[Stoplet] {feature['label']} — {problem}", "\n\n".join(lines)
 
 

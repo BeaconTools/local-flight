@@ -135,3 +135,48 @@ def test_contact_is_separate_and_private(intake, monkeypatch):
     assert [m["To"] for m in sent] == ["feedback@example.test", "feedback@example.test", "privacy@example.test"]
     assert all("Routing reference" not in m.get_body(preferencelist=("plain",)).get_content() for m in sent)
     assert not calls
+
+
+def test_optional_diagnostics_are_preview_values_only(intake):
+    client, calls = intake
+    info = dict(VERSIONS, device_family="iPhone", device_model="iPhone17,3",
+                catalogue_date="2026-10-03", error_code="BOARD_LOAD_FAILED", network_failure="timeout")
+    assert client.post(support.PATH, json={**BASIC, "details": info}).status_code == 200
+    assert calls[0]["description"].split("\n\n")[4:] == [
+        "**Device family** · iPhone", "**Model code** · iPhone17,3",
+        "**Transport catalogue** · 2026-10-03", "**Recent error** · BOARD_LOAD_FAILED",
+        "**Network failure** · timeout",
+    ]
+    assert client.post(support.PATH, json={**BASIC, "details": dict(VERSIONS, device_family="iPad")}).status_code == 200
+    assert calls[1]["description"].endswith("**Device family** · iPad")
+
+
+@pytest.mark.parametrize("fields", [
+    {"device_model": "iPhone17,3"}, {"device_family": "iPhone", "device_model": "iPad15,1"},
+    {"device_family": "Jane’s iPhone"}, {"device_family": "iPhone", "device_model": "iPhone17,3-1234"},
+    {"catalogue_date": "2026-02-31"}, {"catalogue_date": "local-source"},
+    {"network_failure": "offline"}, {"error_code": "ROUTE_LOAD_FAILED"},
+    {"error_code": "BOARD_LOAD_FAILED", "network_failure": "example.test"},
+    {"error_code": "stack trace"}, {"crash_report": "log"}, {"device_id": "1234"},
+])
+def test_unsafe_or_unrelated_diagnostics_are_rejected(intake, fields):
+    client, calls = intake
+    response = client.post(support.PATH, json={**BASIC, "details": {**VERSIONS, **fields}})
+    assert response.status_code == 422
+    assert not calls
+
+
+def test_stoplet_crash_category_requires_supported_crash_report(intake):
+    client, calls = intake
+    details = {**VERSIONS, "ios_version": "27.0", "crash_category": "Watchdog"}
+    body = {"feature": "stability", "problem": "crash", "details": details}
+    for invalid in [
+        {**body, **BASIC}, {**body, "problem": "freeze"},
+        {**body, "details": {**details, "ios_version": "26.5"}},
+        {**body, "details": {**details, "crash_category": "arbitrary text"}},
+        {**body, "details": {**details, "stack": "raw"}},
+    ]:
+        assert client.post(support.PATH, json=invalid).status_code == 422
+    assert not calls
+    assert client.post(support.PATH, json=body).json() == {"ok": True}
+    assert calls[0]["description"].endswith("**Crash category** · Watchdog")
